@@ -6,10 +6,14 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
+const DATA_DIR = process.env.OPENWA_STATE_DIR
+  ? path.resolve(process.env.OPENWA_STATE_DIR, 'data')
+  : path.join(ROOT_DIR, 'data');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 const DB_BAK_PATH = path.join(DATA_DIR, 'db.json.bak');
-const AUTH_ROOT_DIR = path.join(ROOT_DIR, 'auth_info');
+const AUTH_ROOT_DIR = process.env.OPENWA_STATE_DIR
+  ? path.resolve(process.env.OPENWA_STATE_DIR, 'auth_info')
+  : path.join(ROOT_DIR, 'auth_info');
 
 const MAX_LOGS = 100;
 
@@ -70,7 +74,7 @@ function makeEmptyDb() {
 
 function ensureDir(dir) {
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 }
 
@@ -162,7 +166,7 @@ function loadDb() {
     }
   }
   const fresh = makeEmptyDb();
-  fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), 'utf8');
+  fs.writeFileSync(DB_PATH, JSON.stringify(fresh, null, 2), { encoding: 'utf8', mode: 0o600 });
   return fresh;
 }
 
@@ -178,7 +182,7 @@ function saveDb() {
     // ignore backup copy error
   }
   const tmpPath = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmpPath, DB_PATH);
 }
 

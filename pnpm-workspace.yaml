@@ -1,0 +1,5 @@
+# Reviewed locked lifecycle scripts: Baileys checks Node version;
+# protobufjs performs a local dependency version warning.
+allowBuilds:
+  '@whiskeysockets/baileys': true
+  protobufjs: true
