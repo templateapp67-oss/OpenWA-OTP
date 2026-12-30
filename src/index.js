@@ -48,8 +48,9 @@ import {
   renderOtpMessage,
   saveOtp,
   verifyOtp,
-  checkRecipientCooldown,
-  startRecipientCooldown,
+  reserveRecipientSend,
+  finishRecipientSend,
+  invalidateOtp,
 } from './otp.js';
 import {
   initWhatsApp,
@@ -72,7 +73,14 @@ const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
 
 if (isProductionMissingPassword()) {
-  console.warn('[SECURITY WARNING] NODE_ENV=production but ADMIN_PASSWORD is not set.');
+  throw new Error('Production requires ADMIN_PASSWORD of at least 16 characters.');
+}
+
+if (process.env.NODE_ENV === 'production' && process.env.DEV_MODE === 'true') {
+  throw new Error('DEV_MODE cannot be used in production.');
+}
+if (process.env.NODE_ENV === 'production' && !process.env.OPENWA_STATE_DIR) {
+  throw new Error('Production requires OPENWA_STATE_DIR on a durable private volume.');
 }
 
 const app = express();
@@ -155,7 +163,7 @@ const authLimiter = rateLimit({
 
 async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = false } = {}) {
   const phone = normalizePhone(rawPhone);
-  if (phone.length < 10 || phone.length > 15) {
+  if (!/^[1-9]\d{9,14}$/.test(phone)) {
     return res.status(400).json({
       ok: false,
       error: 'Provide a valid mobile number (e.g. 9876543210 or 919876543210).',
@@ -163,30 +171,33 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
   }
 
   const settings = getSettings();
-  const cooldown = checkRecipientCooldown(phone, settings.recipientCooldownSeconds);
-  if (cooldown.limited) {
-    return res.status(429).json({
-      ok: false,
-      error: `Please wait ${cooldown.retryAfter}s before requesting another OTP for this number.`,
-      retryAfter: cooldown.retryAfter,
-    });
-  }
-
-  const otp = generateOtp(targetApp.otpLength);
-  const text = renderOtpMessage({
-    template: targetApp.messageTemplate,
-    appName: targetApp.name,
-    otp,
-    ttlSeconds: targetApp.otpTtlSeconds,
-    otpStyle: targetApp.otpStyle,
-    boldOtp: targetApp.boldOtp,
-    spintaxEnabled: settings.spintaxEnabled,
-  });
-
+  let reserved = false;
   try {
+    const cooldown = reserveRecipientSend(phone, settings.recipientCooldownSeconds);
+    if (cooldown.limited) {
+      return res.status(429).json({
+        ok: false,
+        error: `Please wait ${cooldown.retryAfter}s before requesting another OTP for this number.`,
+        retryAfter: cooldown.retryAfter,
+      });
+    }
+
+    reserved = true;
+    invalidateOtp(targetApp.id, phone);
+    const otp = generateOtp(targetApp.otpLength);
+    const text = renderOtpMessage({
+      template: targetApp.messageTemplate,
+      appName: targetApp.name,
+      otp,
+      ttlSeconds: targetApp.otpTtlSeconds,
+      otpStyle: targetApp.otpStyle,
+      boldOtp: targetApp.boldOtp,
+      spintaxEnabled: settings.spintaxEnabled,
+    });
+
     const result = await sendWhatsAppMessage({ to: phone, text, otp });
+    if (typeof result?.id !== 'string' || !result.id) throw new Error('Missing WhatsApp message acknowledgement');
     saveOtp(targetApp.id, phone, otp, targetApp.otpTtlSeconds);
-    startRecipientCooldown(phone, settings.recipientCooldownSeconds);
     recordAppStat(targetApp.id, 'sent');
     addLog({
       appId: targetApp.id,
@@ -209,19 +220,16 @@ async function handleSendOtpForApp(targetApp, rawPhone, res, { isAdminTest = fal
     });
   } catch (err) {
     const status = err?.status || 502;
-    recordAppStat(targetApp.id, 'failed');
-    addLog({
-      appId: targetApp.id,
-      appName: targetApp.name,
-      event: 'send_failed',
-      status: 'err',
-      phone,
-      detail: err?.message || 'Send error',
-    });
+    try {
+      recordAppStat(targetApp.id, 'failed');
+      addLog({ appId: targetApp.id, appName: targetApp.name, event: 'send_failed', status: 'err', phone, detail: 'OTP send failed' });
+    } catch { console.error('OTP failure log unavailable'); }
     return res.status(status).json({
       ok: false,
-      error: err?.message || 'Failed to send WhatsApp OTP.',
+      error: 'Could not deliver WhatsApp OTP. Please try again later.',
     });
+  } finally {
+    if (reserved) finishRecipientSend(phone);
   }
 }
 
@@ -229,11 +237,16 @@ function handleVerifyOtpForApp(targetApp, rawPhone, rawOtp, res) {
   const phone = normalizePhone(rawPhone);
   const otp = String(rawOtp ?? '').replace(/\s+/g, '');
 
-  if (!phone || !otp) {
+  if (!/^[1-9]\d{9,14}$/.test(phone) || !new RegExp('^\\d{' + targetApp.otpLength + '}$').test(otp)) {
     return res.status(400).json({ ok: false, error: 'Phone number and OTP are required.' });
   }
 
-  const check = verifyOtp(targetApp.id, phone, otp);
+  let check;
+  try {
+    check = verifyOtp(targetApp.id, phone, otp);
+  } catch {
+    return res.status(503).json({ ok: false, verified: false, error: 'OTP verification temporarily unavailable.' });
+  }
   if (!check.ok) {
     recordAppStat(targetApp.id, 'failed');
     addLog({

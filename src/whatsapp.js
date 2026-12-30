@@ -26,7 +26,9 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
-const AUTH_ROOT_DIR = path.join(ROOT_DIR, 'auth_info');
+const AUTH_ROOT_DIR = process.env.OPENWA_STATE_DIR
+  ? path.resolve(process.env.OPENWA_STATE_DIR, 'auth_info')
+  : path.join(ROOT_DIR, 'auth_info');
 
 const DEV_MODE = process.env.DEV_MODE === 'true';
 const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION || 'v21.0';

@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
+const DATA_DIR = process.env.OPENWA_STATE_DIR
+  ? path.resolve(process.env.OPENWA_STATE_DIR, 'data')
+  : path.join(ROOT_DIR, 'data');
 const SECRET_PATH = path.join(DATA_DIR, '.jwt-secret');
 
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
@@ -71,8 +73,7 @@ export function isAdminPasswordConfigured() {
 }
 
 export function isProductionMissingPassword() {
-  // Admin login is now strictly opt-in: empty ADMIN_PASSWORD opens the dashboard directly.
-  return false;
+  return IS_PRODUCTION && ADMIN_PASSWORD.length < 16;
 }
 
 export function verifyAdminPassword(candidate) {
@@ -177,6 +178,7 @@ export function clearSessionCookie(res) {
 }
 
 export function getAuthStatusForRequest(req) {
+  if (isProductionMissingPassword()) return { required: true, authenticated: false, productionMissingPassword: true };
   if (!isAdminPasswordConfigured()) {
     return {
       required: false,
@@ -194,6 +196,7 @@ export function getAuthStatusForRequest(req) {
 }
 
 export function requireAdminAuth(req, res, next) {
+  if (isProductionMissingPassword()) return res.status(503).json({ ok: false, error: 'Strong ADMIN_PASSWORD required in production.' });
   // When ADMIN_PASSWORD is not set, allow direct dashboard access for easy setup
   if (!isAdminPasswordConfigured()) {
     return next();
